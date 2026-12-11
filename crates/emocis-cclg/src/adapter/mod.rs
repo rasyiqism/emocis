@@ -1,10 +1,12 @@
 use emocis_core::{Edge, Node};
 
+pub mod go;
 pub mod python;
 pub mod registry;
 pub mod rust;
 pub mod typescript;
 
+pub use go::GoAdapter;
 pub use python::PythonAdapter;
 pub use registry::AdapterRegistry;
 pub use rust::RustAdapter;

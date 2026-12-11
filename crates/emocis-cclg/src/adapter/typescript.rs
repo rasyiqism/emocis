@@ -615,6 +615,16 @@ fn collect_exports(root: TsNode, code: &[u8]) -> Vec<serde_json::Value> {
                 }
             }
         }
+        if let Some(src) = source.as_ref() {
+            if has_token(statement, "*") && statement.child_by_field_name("declaration").is_none() {
+                exports.push(serde_json::json!({
+                    "exported": "*",
+                    "local": "*",
+                    "module": src
+                }));
+                continue;
+            }
+        }
         let mut c = statement.walk();
         for clause in statement.named_children(&mut c) {
             if clause.kind() != "export_clause" {

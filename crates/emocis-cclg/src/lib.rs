@@ -2,7 +2,7 @@ pub mod adapter;
 pub mod analysis;
 
 pub use adapter::{
-    AdapterRegistry, LanguageAdapter, ParsedFileGraph, PythonAdapter, RustAdapter,
+    AdapterRegistry, GoAdapter, LanguageAdapter, ParsedFileGraph, PythonAdapter, RustAdapter,
     TypeScriptAdapter,
 };
 pub use analysis::{

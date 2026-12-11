@@ -369,3 +369,166 @@ fn source_cleanup_is_project_scoped_and_preserves_unattributed_manual_items() {
         1
     );
 }
+
+#[test]
+fn snapshot_capture_survives_reindex_and_behavioral_diff_detects_changes() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let project_id = "snap-proj";
+    store.insert_project(project_id, "SnapProj", ".").unwrap();
+
+    let fn_a = emocis_core::Node {
+        id: "fn:a".to_string(),
+        kind: emocis_core::NodeKind::Function,
+        name: "a".to_string(),
+        project_id: project_id.to_string(),
+        language: Some("rust".to_string()),
+        source: None,
+        identity: emocis_core::NodeIdentity {
+            qualified_name: "a".to_string(),
+            signature: None,
+        },
+        state: emocis_core::NodeState::default(),
+        provenance: emocis_core::Provenance::default(),
+        metadata: serde_json::json!({}),
+    };
+    let fn_b = emocis_core::Node {
+        id: "fn:b".to_string(),
+        name: "b".to_string(),
+        identity: emocis_core::NodeIdentity {
+            qualified_name: "b".to_string(),
+            signature: None,
+        },
+        ..fn_a.clone()
+    };
+    let fn_c = emocis_core::Node {
+        id: "fn:c".to_string(),
+        name: "c".to_string(),
+        identity: emocis_core::NodeIdentity {
+            qualified_name: "c".to_string(),
+            signature: None,
+        },
+        ..fn_a.clone()
+    };
+    store.insert_node(&fn_a).unwrap();
+    store.insert_node(&fn_b).unwrap();
+    store.insert_node(&fn_c).unwrap();
+    store
+        .insert_edge(&emocis_core::Edge {
+            id: "edge:a->b".to_string(),
+            from: "fn:a".to_string(),
+            to: "fn:b".to_string(),
+            kind: emocis_core::EdgeKind::Calls,
+            qualifier: serde_json::Value::Null,
+            provenance: emocis_core::Provenance::default(),
+            temporal: emocis_core::TemporalRange::default(),
+        })
+        .unwrap();
+
+    let snap_1 = emocis_core::Snapshot {
+        id: "snapshot:v1".to_string(),
+        project_id: project_id.to_string(),
+        commit_hash: "1111111".to_string(),
+        branch: Some("main".to_string()),
+        author: None,
+        message: Some("initial".to_string()),
+        created_at: chrono::Utc::now(),
+    };
+    store.insert_snapshot(&snap_1).unwrap();
+    assert_eq!(store.capture_snapshot_edges("snapshot:v1", project_id).unwrap(), 1);
+
+    // Simulate code change: edge a->b removed, edge a->c added
+    store.clear_source_index(project_id).unwrap();
+    store.insert_node(&fn_a).unwrap();
+    store.insert_node(&fn_b).unwrap();
+    store.insert_node(&fn_c).unwrap();
+    store
+        .insert_edge(&emocis_core::Edge {
+            id: "edge:a->c".to_string(),
+            from: "fn:a".to_string(),
+            to: "fn:c".to_string(),
+            kind: emocis_core::EdgeKind::Calls,
+            qualifier: serde_json::Value::Null,
+            provenance: emocis_core::Provenance::default(),
+            temporal: emocis_core::TemporalRange::default(),
+        })
+        .unwrap();
+
+    let diff = emocis_cclg::BehavioralDiffEngine::new(&store)
+        .compare_snapshots("snapshot:v1", "active")
+        .unwrap();
+    assert_eq!(diff.total_changes, 2);
+}
+
+#[test]
+fn project_file_and_symbol_graph_queries_return_deduped_structure() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let project_id = "graph-query-proj";
+    store.insert_project(project_id, "GraphQuery", ".").unwrap();
+
+    let fn_a = emocis_core::Node {
+        id: "fn:a".to_string(),
+        kind: emocis_core::NodeKind::Function,
+        name: "entry".to_string(),
+        project_id: project_id.to_string(),
+        language: Some("rust".to_string()),
+        source: Some(emocis_core::SourceLocation {
+            file: "src/a.rs".to_string(),
+            start_line: 10,
+            start_column: 1,
+            end_line: 20,
+            end_column: 1,
+        }),
+        identity: emocis_core::NodeIdentity {
+            qualified_name: "entry".to_string(),
+            signature: None,
+        },
+        state: emocis_core::NodeState::default(),
+        provenance: emocis_core::Provenance::default(),
+        metadata: serde_json::json!({ "public": true }),
+    };
+    let fn_b = emocis_core::Node {
+        id: "fn:b".to_string(),
+        name: "helper".to_string(),
+        source: Some(emocis_core::SourceLocation {
+            file: "src/b.rs".to_string(),
+            start_line: 5,
+            start_column: 1,
+            end_line: 12,
+            end_column: 1,
+        }),
+        identity: emocis_core::NodeIdentity {
+            qualified_name: "helper".to_string(),
+            signature: None,
+        },
+        ..fn_a.clone()
+    };
+    store.insert_node(&fn_a).unwrap();
+    store.insert_node(&fn_b).unwrap();
+    for i in 1..=2 {
+        store
+            .insert_edge(&emocis_core::Edge {
+                id: format!("edge:a->b:{i}"),
+                from: "fn:a".to_string(),
+                to: "fn:b".to_string(),
+                kind: emocis_core::EdgeKind::Calls,
+                qualifier: serde_json::Value::Null,
+                provenance: emocis_core::Provenance::default(),
+                temporal: emocis_core::TemporalRange::default(),
+            })
+            .unwrap();
+    }
+
+    let proj_graph = emocis_cli::graph_queries::build_project_graph(&store, project_id).unwrap();
+    assert_eq!(proj_graph["files"].as_array().unwrap().len(), 2);
+    assert_eq!(proj_graph["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(proj_graph["edges"][0]["call_count"], 2);
+
+    let file_graph = emocis_cli::graph_queries::build_file_graph(&store, project_id, "src/a.rs").unwrap();
+    assert_eq!(file_graph["functions"].as_array().unwrap().len(), 1);
+    assert_eq!(file_graph["outgoing"].as_array().unwrap().len(), 1);
+    assert_eq!(file_graph["outgoing"][0]["count"], 2);
+
+    let sym_graph = emocis_cli::graph_queries::build_symbol_graph(&store, project_id, "entry").unwrap();
+    assert_eq!(sym_graph["callees"].as_array().unwrap().len(), 1);
+    assert_eq!(sym_graph["callees"][0]["count"], 2);
+}

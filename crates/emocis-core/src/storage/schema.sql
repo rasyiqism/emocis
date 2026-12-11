@@ -128,3 +128,20 @@ CREATE TABLE IF NOT EXISTS file_hashes (
     PRIMARY KEY(project_id, file_path),
     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
+
+-- Captured edges per temporal snapshot (preserved across re-indexes)
+CREATE TABLE IF NOT EXISTS snapshot_edges (
+    snapshot_id TEXT NOT NULL,
+    edge_id TEXT NOT NULL,
+    from_node_id TEXT NOT NULL,
+    to_node_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    category TEXT NOT NULL,
+    qualifier TEXT,
+    confidence REAL NOT NULL,
+    certainty TEXT NOT NULL,
+    PRIMARY KEY(snapshot_id, edge_id),
+    FOREIGN KEY(snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshot_edges_snapshot ON snapshot_edges(snapshot_id);

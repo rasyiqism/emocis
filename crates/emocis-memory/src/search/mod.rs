@@ -1,6 +1,6 @@
-use emocis_core::{KnowledgeItem, KnowledgeType, SqliteStore};
+use emocis_core::{KnowledgeItem, KnowledgeStatus, KnowledgeType, SqliteStore};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TocSection {
@@ -140,6 +140,137 @@ impl<'a> MemoryEngine<'a> {
         project_id: &str,
         query: &str,
     ) -> anyhow::Result<Vec<KnowledgeItem>> {
-        Ok(self.store.search_knowledge_for_project(project_id, query)?)
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(self.store.search_knowledge_for_project(project_id, query)?);
+        }
+
+        let fts_results = self.store.search_knowledge_for_project(project_id, trimmed)?;
+        let active_items: Vec<KnowledgeItem> = self
+            .store
+            .list_knowledge_items(project_id)?
+            .into_iter()
+            .filter(|item| {
+                !matches!(
+                    item.status,
+                    KnowledgeStatus::Archived | KnowledgeStatus::Superseded
+                )
+            })
+            .collect();
+
+        Ok(hybrid_rank(trimmed, fts_results, active_items))
+    }
+}
+
+fn hybrid_rank(
+    query: &str,
+    fts_results: Vec<KnowledgeItem>,
+    active_items: Vec<KnowledgeItem>,
+) -> Vec<KnowledgeItem> {
+    const RRF_K: f64 = 60.0;
+    const MIN_COSINE: f64 = 0.05;
+
+    let mut by_id: HashMap<String, KnowledgeItem> = HashMap::new();
+    let mut rrf_scores: HashMap<String, f64> = HashMap::new();
+
+    for (rank, item) in fts_results.into_iter().enumerate() {
+        let id = item.id.clone();
+        *rrf_scores.entry(id.clone()).or_insert(0.0) += 1.0 / (RRF_K + rank as f64);
+        by_id.entry(id).or_insert(item);
+    }
+
+    let query_vec = trigram_tf_vector(query);
+    let mut sim_ranked: Vec<(String, f64, KnowledgeItem)> = active_items
+        .into_iter()
+        .filter_map(|item| {
+            let doc_text = format!(
+                "{} {} {}",
+                item.title,
+                item.content,
+                item.tags.join(" ")
+            );
+            let sim = cosine_similarity(&query_vec, &trigram_tf_vector(&doc_text));
+            if sim >= MIN_COSINE {
+                Some((item.id.clone(), sim, item))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    sim_ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut sim_scores: HashMap<String, f64> = HashMap::new();
+    for (rank, (id, sim, item)) in sim_ranked.into_iter().enumerate() {
+        *rrf_scores.entry(id.clone()).or_insert(0.0) += 1.0 / (RRF_K + rank as f64);
+        sim_scores.insert(id.clone(), sim);
+        by_id.entry(id).or_insert(item);
+    }
+
+    let mut scored: Vec<(f64, f64, KnowledgeItem)> = by_id
+        .into_iter()
+        .map(|(id, item)| {
+            let rrf = rrf_scores.get(&id).copied().unwrap_or(0.0);
+            let sim = sim_scores.get(&id).copied().unwrap_or(0.0);
+            (rrf, sim, item)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
+
+    scored.into_iter().map(|(_, _, item)| item).collect()
+}
+
+fn trigram_tf_vector(text: &str) -> HashMap<String, f64> {
+    let mut counts: HashMap<String, f64> = HashMap::new();
+    let lower = text.to_lowercase();
+    for token in lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+    {
+        *counts.entry(format!("w:{}", token)).or_insert(0.0) += 2.0;
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() >= 3 {
+            for win in chars.windows(3) {
+                let gram: String = win.iter().collect();
+                *counts.entry(format!("g:{}", gram)).or_insert(0.0) += 1.0;
+            }
+        }
+    }
+    counts
+}
+
+fn cosine_similarity(a: &HashMap<String, f64>, b: &HashMap<String, f64>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0;
+    let mut norm_a = 0.0;
+    let mut norm_b = 0.0;
+    for (k, va) in a {
+        norm_a += va * va;
+        if let Some(vb) = b.get(k) {
+            dot += va * vb;
+        }
+    }
+    for vb in b.values() {
+        norm_b += vb * vb;
+    }
+    if norm_a == 0.0 || norm_b == 0.0 {
+        0.0
+    } else {
+        dot / (norm_a.sqrt() * norm_b.sqrt())
     }
 }

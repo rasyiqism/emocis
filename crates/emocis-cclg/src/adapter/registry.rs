@@ -1,4 +1,4 @@
-use super::{LanguageAdapter, PythonAdapter, RustAdapter, TypeScriptAdapter};
+use super::{GoAdapter, LanguageAdapter, PythonAdapter, RustAdapter, TypeScriptAdapter};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,6 +25,7 @@ impl AdapterRegistry {
         registry.register(Arc::new(TypeScriptAdapter::new()));
         registry.register(Arc::new(RustAdapter::new()));
         registry.register(Arc::new(PythonAdapter::new()));
+        registry.register(Arc::new(GoAdapter::new()));
 
         registry
     }

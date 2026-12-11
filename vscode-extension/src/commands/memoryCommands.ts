@@ -26,15 +26,20 @@ export function registerMemoryCommands(
       const client = getClient();
       if (!client) return;
 
+      let initialFile: string | undefined;
       if (!symbolName) {
         const editor = vscode.window.activeTextEditor;
         if (editor) {
           const selection = editor.selection;
-          symbolName = editor.document.getText(selection).trim() ||
-                       editor.document.getText(editor.document.getWordRangeAtPosition(selection.active));
+          const selected = editor.document.getText(selection).trim();
+          if (selected) {
+            symbolName = selected;
+          } else {
+            initialFile = editor.document.uri.fsPath;
+          }
         }
       }
-      GraphVisualizerPanel.createOrShow(context.extensionUri, client, symbolName);
+      GraphVisualizerPanel.createOrShow(context.extensionUri, client, symbolName, initialFile);
     })
   );
 

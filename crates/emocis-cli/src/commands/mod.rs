@@ -33,10 +33,23 @@ pub enum Commands {
         query: String,
     },
 
-    /// Menghasilkan snapshot kondisi riil proyek terkini
-    Snapshot,
+    /// Menghasilkan atau membandingkan snapshot graf & status proyek
+    Snapshot {
+        /// Tampilkan daftar snapshot yang tersimpan
+        #[arg(long)]
+        list: bool,
+        /// Bandingkan graf call antara base snapshot ID dengan target snapshot (default: active)
+        #[arg(long)]
+        diff: Option<String>,
+        /// Target snapshot ID untuk perbandingan (default: active)
+        #[arg(long, default_value = "active")]
+        target: String,
+        /// Catatan/label opsional untuk snapshot baru
+        #[arg(short, long)]
+        message: Option<String>,
+    },
 
-    /// Menghitung skor kesehatan arsitektur codebase eksperimental (skor belum tersedia)
+    /// Menghitung skor kesehatan arsitektur codebase terkalibrasi (atau null jika belum terindeks)
     Health,
 
     /// Menghasilkan Minimal Context Package untuk AI Coding Agent (hemat token)
@@ -80,7 +93,12 @@ pub fn run(command: Commands) -> anyhow::Result<()> {
         Commands::Map { force } => map::execute(force),
         Commands::Knowledge => knowledge::execute(),
         Commands::Search { query } => search::execute(&query),
-        Commands::Snapshot => snapshot::execute(),
+        Commands::Snapshot {
+            list,
+            diff,
+            target,
+            message,
+        } => snapshot::execute(list, diff, &target, message),
         Commands::Health => health::execute(),
         Commands::Context { intent } => context::execute(&intent),
         Commands::Audit => audit::execute(),

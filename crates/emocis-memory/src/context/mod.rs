@@ -1,3 +1,4 @@
+use crate::search::MemoryEngine;
 use emocis_core::{KnowledgeType, SqliteStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -9,6 +10,7 @@ const TRUNCATION_NOTICE: &str =
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MinimalContextPackage {
     pub truncated: bool,
+    pub dropped_count: usize,
     pub intent: String,
     pub active_constraints: Vec<String>,
     pub relevant_decisions: Vec<String>,
@@ -47,7 +49,7 @@ impl<'a> ContextCompressor<'a> {
         intent: &str,
     ) -> anyhow::Result<MinimalContextPackage> {
         let items = match project_id {
-            Some(project) => self.store.search_knowledge_for_project(project, intent)?,
+            Some(project) => MemoryEngine::new(self.store).search_for_project(project, intent)?,
             None => self.store.search_knowledge(intent)?,
         };
         let mut active_constraints = Vec::new();
@@ -55,9 +57,10 @@ impl<'a> ContextCompressor<'a> {
         let mut warnings = Vec::new();
         let mut failed_attempts = Vec::new();
         let mut affected_symbols = Vec::new();
-        let mut md = format!("### EMOCIS Context Package\n**Intent:** {}\n\nKeyword search; relevance and completeness are not guaranteed. Token savings are not measured.\n\n", intent.chars().take(300).collect::<String>().replace('`', " ").replace('\n', " ").replace('\r', " "));
+        let mut md = format!("### EMOCIS Context Package\n**Intent:** {}\n\nHybrid search (FTS5 BM25 + local n-gram similarity); completeness is not guaranteed. Token savings are not measured.\n\n", intent.chars().take(300).collect::<String>().replace('`', " ").replace('\n', " ").replace('\r', " "));
         let mut emitted = HashSet::new();
         let mut truncated = false;
+        let mut dropped_count = 0usize;
         let groups = [
             (
                 "constraint",
@@ -98,6 +101,7 @@ impl<'a> ContextCompressor<'a> {
                     > MAX_CONTEXT_CHARS
                 {
                     truncated = true;
+                    dropped_count += 1;
                     continue;
                 }
                 md.push_str(prefix);
@@ -173,6 +177,7 @@ impl<'a> ContextCompressor<'a> {
                 > MAX_CONTEXT_CHARS
             {
                 truncated = true;
+                dropped_count += 1;
                 continue;
             }
             md.push_str(heading);
@@ -182,6 +187,7 @@ impl<'a> ContextCompressor<'a> {
         }
         if truncated {
             md.push_str(TRUNCATION_NOTICE);
+            md.push_str(&format!("({} butir/simbol tambahan tidak dimuat)\n", dropped_count));
         }
         affected_symbols.sort();
         affected_symbols.dedup();
@@ -189,6 +195,7 @@ impl<'a> ContextCompressor<'a> {
         let token_estimate = md.chars().count().div_ceil(4);
         Ok(MinimalContextPackage {
             truncated,
+            dropped_count,
             intent: intent.chars().take(300).collect(),
             active_constraints,
             relevant_decisions,

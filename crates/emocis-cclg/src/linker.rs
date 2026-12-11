@@ -427,6 +427,16 @@ impl ExportResolver<'_> {
                         }
                     }
                 }
+                for wildcard in exports
+                    .iter()
+                    .filter(|b| b["exported"].as_str() == Some("*"))
+                {
+                    if let Some(module) = wildcard["module"].as_str() {
+                        if let Some(path) = self.module_path(file, module) {
+                            targets.extend(self.resolve(&path, exported, visited));
+                        }
+                    }
+                }
             } else {
                 // Fallback only for files that do not produce explicit export metadata
                 if let Some(ids) = self.symbols.get(&(file, exported)) {

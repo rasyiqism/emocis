@@ -41,6 +41,7 @@ export function activate(context: vscode.ExtensionContext) {
     { language: "javascriptreact" },
     { language: "rust" },
     { language: "python" },
+    { language: "go" },
   ];
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider(supportedLanguages, new MemoryCodeLensProvider())
@@ -52,8 +53,8 @@ export function activate(context: vscode.ExtensionContext) {
   registerChatCommands(context, getClient);
   registerConfigCommands(context, workspaceRoot);
 
-  // 4. Background File Watcher
-  setupAutoRefreshWatcher(context, outputChannel, () => {
+  // 4. Background File Watcher (Incremental Auto-Reindex + TreeView Refresh)
+  setupAutoRefreshWatcher(context, outputChannel, getClient, () => {
     memoryProvider.refresh();
     healthProvider.refresh();
   });

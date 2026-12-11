@@ -1,5 +1,6 @@
 use crate::common::{current_project_id, open_or_init_store};
-use emocis_cclg::GraphAnalyzer;
+use crate::graph_queries::{build_file_graph, build_project_graph, build_symbol_graph};
+use emocis_cclg::{BehavioralDiffEngine, GraphAnalyzer};
 use emocis_memory::{ContextCompressor, DriftDetector, HealthScorer, MemoryEngine};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -135,10 +136,62 @@ pub fn run_mcp_server() -> anyhow::Result<()> {
                             },
                             {
                                 "name": "emocis_health",
-                                "description": "Get measured static graph counts, resolution ratios, file fan-in/fan-out, and dependency cycles. Overall quality scores remain null until calibrated.",
+                                "description": "Get measured static graph counts, resolution ratios, file fan-in/fan-out, dependency cycles, and calibrated architecture scores (null when not indexed).",
                                 "inputSchema": {
                                     "type": "object",
                                     "properties": {}
+                                }
+                            },
+                            {
+                                "name": "emocis_map",
+                                "description": "Incrementally index the current workspace into the local EMOCIS SQLite graph.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "force": { "type": "boolean", "description": "Force full re-index ignoring content-hash cache" }
+                                    }
+                                }
+                            },
+                            {
+                                "name": "emocis_diff",
+                                "description": "Compare call graph edges between two saved snapshots (or a snapshot and 'active').",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "base_snapshot": { "type": "string", "description": "Base snapshot ID" },
+                                        "target_snapshot": { "type": "string", "description": "Target snapshot ID (defaults to 'active')" }
+                                    },
+                                    "required": ["base_snapshot"]
+                                }
+                            },
+                            {
+                                "name": "emocis_project_graph",
+                                "description": "Get project-wide file dependency graph, fan-in/fan-out, and dependency cycle metadata.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {}
+                                }
+                            },
+                            {
+                                "name": "emocis_file_graph",
+                                "description": "Get internal types, functions, internal calls, incoming callers, outgoing calls, and memory items for a single file.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_path": { "type": "string", "description": "Relative or absolute path to the source file" }
+                                    },
+                                    "required": ["file_path"]
+                                }
+                            },
+                            {
+                                "name": "emocis_symbol_graph",
+                                "description": "Get deduplicated callers, callees, and impact radius for a symbol.",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "symbol": { "type": "string", "description": "Function or symbol name" }
+                                    },
+                                    "required": ["symbol"]
                                 }
                             }
                         ]
@@ -244,6 +297,34 @@ fn handle_tool_call(name: &str, args: &Value) -> anyhow::Result<String> {
         "emocis_health" => {
             let scorer = HealthScorer::new(&store);
             serde_json::to_string_pretty(&scorer.compute_health(&project_id)?)?
+        }
+        "emocis_map" => {
+            let force = args.get("force").and_then(|f| f.as_bool()).unwrap_or(false);
+            let stats = crate::common::index_directory_ext(std::path::Path::new("."), &project_id, force)?;
+            serde_json::to_string_pretty(&json!({
+                "total_files": stats.total_files,
+                "cached_files": stats.cached_files,
+                "indexed_files": stats.indexed_files,
+                "total_nodes": stats.total_nodes,
+                "total_knowledge": stats.total_knowledge
+            }))?
+        }
+        "emocis_diff" => {
+            let base = args.get("base_snapshot").and_then(|s| s.as_str()).unwrap_or("");
+            let target = args.get("target_snapshot").and_then(|s| s.as_str()).unwrap_or("active");
+            let engine = BehavioralDiffEngine::new(&store);
+            serde_json::to_string_pretty(&engine.compare_snapshots(base, target)?)?
+        }
+        "emocis_project_graph" => {
+            serde_json::to_string_pretty(&build_project_graph(&store, &project_id)?)?
+        }
+        "emocis_file_graph" => {
+            let file_path = args.get("file_path").and_then(|f| f.as_str()).unwrap_or("");
+            serde_json::to_string_pretty(&build_file_graph(&store, &project_id, file_path)?)?
+        }
+        "emocis_symbol_graph" => {
+            let symbol = args.get("symbol").and_then(|s| s.as_str()).unwrap_or("");
+            serde_json::to_string_pretty(&build_symbol_graph(&store, &project_id, symbol)?)?
         }
         _ => anyhow::bail!("Unknown tool name: {}", name),
     };

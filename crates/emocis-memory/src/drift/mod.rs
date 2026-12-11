@@ -2,7 +2,22 @@ use crate::health::GraphMeasurements;
 use emocis_core::SqliteStore;
 use emocis_core::{EdgeKind, NodeKind};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct BoundaryRule {
+    pub name: String,
+    pub path_prefix: String,
+    #[serde(default)]
+    pub forbid_imports_from: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct BoundaryRulesConfig {
+    #[serde(default)]
+    pub layers: Vec<BoundaryRule>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DriftSeverity {
@@ -95,26 +110,76 @@ impl<'a> DriftDetector<'a> {
                 recommendation: "Tinjau arah dependensi dan ekstrak kontrak bersama bila diperlukan.".to_string(),
             });
         }
-        let nodes = self.store.find_nodes_by_name("")?;
-        let file_nodes: std::collections::HashMap<_, _> = nodes
+        let nodes = self.store.find_nodes_by_project(project_id)?;
+        let node_by_id: HashMap<_, _> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let file_nodes: HashMap<_, _> = nodes
             .iter()
-            .filter(|n| n.project_id == project_id && n.kind == NodeKind::File)
+            .filter(|n| n.kind == NodeKind::File)
             .filter_map(|n| n.source.as_ref().map(|source| (source.file.as_str(), n)))
             .collect();
-        let project_nodes: HashSet<_> = nodes
+        let project_edges = self.store.get_edges_by_project(project_id)?;
+
+        // Check configurable layer boundary rules from .emocis/rules.json if present
+        if let Some(rules) = self.load_boundary_rules(project_id) {
+            for edge in &project_edges {
+                if edge.kind != EdgeKind::Calls {
+                    continue;
+                }
+                let (Some(caller), Some(callee)) = (
+                    node_by_id.get(edge.from.as_str()),
+                    node_by_id.get(edge.to.as_str()),
+                ) else {
+                    continue;
+                };
+                let (Some(caller_src), Some(callee_src)) = (&caller.source, &callee.source) else {
+                    continue;
+                };
+                if caller_src.file == callee_src.file {
+                    continue;
+                }
+                let caller_file = caller_src.file.replace('\\', "/");
+                let callee_file = callee_src.file.replace('\\', "/");
+                for layer in &rules.layers {
+                    if path_matches_prefix(&caller_file, &layer.path_prefix) {
+                        for forbidden in &layer.forbid_imports_from {
+                            if path_matches_prefix(&callee_file, forbidden) {
+                                violations.push(DriftViolation {
+                                    severity: DriftSeverity::High,
+                                    title: format!(
+                                        "Layer Boundary Violation ({}): {} -> {}",
+                                        layer.name, caller.name, callee.name
+                                    ),
+                                    description: format!(
+                                        "Layer '{}' ({}) tidak boleh bergantung pada '{}' ({} -> {}).",
+                                        layer.name,
+                                        layer.path_prefix,
+                                        forbidden,
+                                        caller_src.file,
+                                        callee_src.file
+                                    ),
+                                    location: Some(format!(
+                                        "{}:{}",
+                                        caller_src.file, caller_src.start_line
+                                    )),
+                                    recommendation: format!(
+                                        "Balikkan dependensi melalui interface/abstraksi agar '{}' tidak memanggil '{}'.",
+                                        layer.name, forbidden
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let incoming: HashSet<_> = project_edges
             .iter()
-            .filter(|n| n.project_id == project_id)
-            .map(|n| n.id.as_str())
-            .collect();
-        let incoming: HashSet<_> = self
-            .store
-            .get_all_edges()?
-            .into_iter()
-            .filter(|e| e.kind == EdgeKind::Calls && project_nodes.contains(e.from.as_str()))
-            .map(|e| e.to)
+            .filter(|e| e.kind == EdgeKind::Calls)
+            .map(|e| e.to.as_str())
             .collect();
         for node in nodes.iter().filter(|n| {
-            n.project_id == project_id && n.kind == NodeKind::Function && !incoming.contains(&n.id)
+            n.kind == NodeKind::Function && !incoming.contains(n.id.as_str())
         }) {
             let Some(source) = &node.source else {
                 continue;
@@ -189,6 +254,22 @@ impl<'a> DriftDetector<'a> {
         Ok(violations)
     }
 
+    fn load_boundary_rules(&self, project_id: &str) -> Option<BoundaryRulesConfig> {
+        let mut candidates = Vec::new();
+        if let Ok(Some(root)) = self.store.get_project_root(project_id) {
+            candidates.push(PathBuf::from(root).join(".emocis").join("rules.json"));
+        }
+        candidates.push(PathBuf::from(".emocis").join("rules.json"));
+        for path in candidates {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                if let Ok(parsed) = serde_json::from_str::<BoundaryRulesConfig>(&content) {
+                    return Some(parsed);
+                }
+            }
+        }
+        None
+    }
+
     /// Run full audit
     pub fn run_audit(&self, project_id: &str) -> anyhow::Result<DriftReport> {
         let graph = GraphMeasurements::compute(self.store, project_id)?;
@@ -208,4 +289,11 @@ impl<'a> DriftDetector<'a> {
             violations: all_violations,
         })
     }
+}
+
+fn path_matches_prefix(file: &str, prefix: &str) -> bool {
+    let norm_file = file.trim_start_matches("./");
+    let norm_prefix = prefix.replace('\\', "/");
+    let norm_prefix = norm_prefix.trim_start_matches("./");
+    norm_file.starts_with(norm_prefix) || norm_file.contains(&format!("/{}", norm_prefix))
 }

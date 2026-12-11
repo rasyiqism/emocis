@@ -212,6 +212,18 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn get_project_root(&self, id: &str) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT root_path FROM projects WHERE id = ?1 LIMIT 1")?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(row.get(0)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn insert_snapshot(&self, snapshot: &Snapshot) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO snapshots (id, project_id, commit_hash, branch, author, message, created_at)
@@ -227,6 +239,46 @@ impl SqliteStore {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn list_snapshots(&self, project_id: &str) -> Result<Vec<Snapshot>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, commit_hash, branch, author, message, created_at
+             FROM snapshots
+             WHERE project_id = ?1
+             ORDER BY created_at DESC",
+        )?;
+        let mut rows = stmt.query(params![project_id])?;
+        let mut snapshots = Vec::new();
+        while let Some(row) = rows.next()? {
+            let created_raw: String = row.get(6)?;
+            let created_at = chrono::DateTime::parse_from_rfc3339(&created_raw)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|_| chrono::Utc::now());
+            snapshots.push(Snapshot {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                commit_hash: row.get(2)?,
+                branch: row.get(3)?,
+                author: row.get(4)?,
+                message: row.get(5)?,
+                created_at,
+            });
+        }
+        Ok(snapshots)
+    }
+
+    pub fn capture_snapshot_edges(&self, snapshot_id: &str, project_id: &str) -> Result<usize> {
+        let count = self.conn.execute(
+            "INSERT OR REPLACE INTO snapshot_edges
+             (snapshot_id, edge_id, from_node_id, to_node_id, kind, category, qualifier, confidence, certainty)
+             SELECT ?1, e.id, e.from_node_id, e.to_node_id, e.kind, e.category, e.qualifier, e.confidence, e.certainty
+             FROM edges e
+             INNER JOIN nodes n ON e.from_node_id = n.id
+             WHERE n.project_id = ?2",
+            params![snapshot_id, project_id],
+        )?;
+        Ok(count)
     }
 
     // ==========================================
@@ -511,6 +563,20 @@ impl SqliteStore {
     }
 
     pub fn get_edges_for_snapshot(&self, snapshot_id: &str) -> Result<Vec<Edge>> {
+        let mut snap_stmt = self.conn.prepare(
+            "SELECT edge_id, from_node_id, to_node_id, kind, qualifier, confidence, certainty, snapshot_id, NULL
+             FROM snapshot_edges
+             WHERE snapshot_id = ?1",
+        )?;
+        let mut snap_rows = snap_stmt.query(params![snapshot_id])?;
+        let mut snap_edges = Vec::new();
+        while let Some(row) = snap_rows.next()? {
+            snap_edges.push(Self::hydrate_edge(row)?);
+        }
+        if !snap_edges.is_empty() {
+            return Ok(snap_edges);
+        }
+
         let mut stmt = self.conn.prepare(
             "SELECT id, from_node_id, to_node_id, kind, qualifier, confidence, certainty, valid_from, valid_until
              FROM edges
@@ -522,11 +588,6 @@ impl SqliteStore {
 
         while let Some(row) = rows.next()? {
             edges.push(Self::hydrate_edge(row)?);
-        }
-
-        // If no edges matched snapshot_id directly, fallback to active edges
-        if edges.is_empty() {
-            return self.get_all_edges();
         }
 
         Ok(edges)

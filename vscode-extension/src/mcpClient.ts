@@ -189,6 +189,34 @@ export class EmocisClient {
     return parseAudit(await this.callTool("emocis_audit"));
   }
 
+  public async mapProject(force = false) {
+    const raw = await this.callTool("emocis_map", { force });
+    return JSON.parse(raw);
+  }
+
+  public async diffSnapshots(baseSnapshot: string, targetSnapshot = "active") {
+    const raw = await this.callTool("emocis_diff", {
+      base_snapshot: baseSnapshot,
+      target_snapshot: targetSnapshot,
+    });
+    return JSON.parse(raw);
+  }
+
+  public async getProjectGraph() {
+    const raw = await this.callTool("emocis_project_graph", {});
+    return JSON.parse(raw);
+  }
+
+  public async getFileGraph(filePath: string) {
+    const raw = await this.callTool("emocis_file_graph", { file_path: filePath });
+    return JSON.parse(raw);
+  }
+
+  public async getSymbolGraph(symbol: string) {
+    const raw = await this.callTool("emocis_symbol_graph", { symbol });
+    return JSON.parse(raw);
+  }
+
   public dispose() {
     if (this.process) {
       this.process.kill();

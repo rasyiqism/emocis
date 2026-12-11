@@ -154,3 +154,56 @@ def calculate_tax():
     assert_eq!(target_node.name, "get_session");
     assert_eq!(target_node.source.as_ref().unwrap().file, "pkg/services/db.py");
 }
+
+#[test]
+fn test_typescript_export_star_barrel_linking() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let project_id = "test_export_star";
+    store.insert_project(project_id, "ExportStar", ".").unwrap();
+
+    let ts_adapter = emocis_cclg::TypeScriptAdapter::new();
+
+    let impl_code = r#"
+export function computeDiscount(price: number): number {
+    return price * 0.9;
+}
+"#;
+    let barrel_code = r#"
+export * from './discount_impl';
+"#;
+    let caller_code = r#"
+import { computeDiscount } from './barrel';
+export function checkout() {
+    return computeDiscount(100);
+}
+"#;
+
+    for (path, code) in [
+        ("src/discount_impl.ts", impl_code),
+        ("src/barrel.ts", barrel_code),
+        ("src/checkout.ts", caller_code),
+    ] {
+        let graph = ts_adapter.parse_file(project_id, path, code).unwrap();
+        for node in graph.nodes {
+            store.insert_node(&node).unwrap();
+        }
+        for edge in graph.edges {
+            store.insert_edge(&edge).unwrap();
+        }
+    }
+
+    link_project_calls(&store, project_id).unwrap();
+
+    let call_edges: Vec<_> = store
+        .get_all_edges()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .collect();
+    let target_node = call_edges
+        .iter()
+        .filter_map(|e| store.get_node(&e.to).ok().flatten())
+        .find(|n| n.name == "computeDiscount")
+        .expect("Resolved computeDiscount target node through export *");
+    assert_eq!(target_node.source.as_ref().unwrap().file, "src/discount_impl.ts");
+}
